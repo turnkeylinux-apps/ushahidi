@@ -23,7 +23,10 @@ with tempfile.TemporaryDirectory(prefix='ushahidi-map-') as tmp:
         (temp/old_name).write_bytes(archive.extractfile(jsfiles[0]).read())
         (temp/'index.html').write_bytes(archive.extractfile('./index.html').read())
     subprocess.run([lib/'configure-map-tiles', temp], check=True)
-    entries = re.findall(r'main\.[a-f0-9]+\.js', (temp/'index.html').read_text())
+    rendered_index = (temp/'index.html').read_text()
+    assert rendered_index.count('id="turnkey-map-layout"') == 1
+    assert rendered_index.index('id="turnkey-map-layout"') < rendered_index.index('</head>')
+    entries = re.findall(r'main\.[a-f0-9]+\.js', rendered_index)
     assert len(entries) == 1 and entries[0] != old_name and not (temp/old_name).exists()
     js = (temp/entries[0]).read_text()
     start = js.index('r=(m,b,F,B=!0)=>({name:m,url:"https://api.mapbox.com/styles/')

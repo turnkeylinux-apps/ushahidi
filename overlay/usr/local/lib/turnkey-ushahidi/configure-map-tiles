@@ -8,6 +8,8 @@ import sys
 root = Path(sys.argv[1])
 index_path = root / 'index.html'
 index = index_path.read_text()
+if index.count('</head>') != 1:
+    raise SystemExit('unexpected client document head')
 files = re.findall(r'main\.[a-f0-9]+\.js', index)
 if len(files) != 1:
     raise SystemExit('unexpected client entry point')
@@ -23,5 +25,12 @@ name = 'main.' + hashlib.sha256(bundle.encode()).hexdigest()[:16] + '.js'
 if name == old_name or (root / name).exists():
     raise SystemExit('unexpected patched client entry point')
 (root / name).write_text(bundle)
-index_path.write_text(index.replace(old_name, name))
+layout = ('<style id="turnkey-map-layout">'
+          '@media (min-width:1025px){app-map .map-holder:not(.map-holder--no-offset)'
+          '{width:calc(100% - 110px)}}'
+          '@media (min-width:1025px) and (max-width:1366px)'
+          '{app-map .map-holder:not(.map-holder--no-offset){width:calc(100% - 100px)}}'
+          '@media (max-width:1024px){app-map .leaflet-bottom.leaflet-right{bottom:64px}}'
+          '</style>')
+index_path.write_text(index.replace(old_name, name).replace('</head>', layout + '</head>'))
 bundle_path.unlink()
