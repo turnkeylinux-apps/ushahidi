@@ -45,7 +45,9 @@ apt_candidate_has_priority() {
 [ -f "$LARAVEL_RECORD" ] || fail "missing installed Laravel runtime record"
 [ "$(record_value version)" = v6.0.17 ] || fail "unexpected Ushahidi version"
 [ "$(record_value tag_commit)" = 8b50289a360cd6a17d64f663dd7ec68369863f2f ] || fail "unexpected release tag commit"
-[ "$(record_value archive_sha256)" = 9dd9fdfdb563400d0bdc2ba991a2552661541c304c4cadfd79c29539315a8e4e ] || fail "unexpected release archive digest"
+[ "$(record_value package_kind)" = component-assembly-v1 ] || fail "unexpected source packaging"
+[ "$(record_value client_sha256)" = 97517475105f5749cb21fb9ca6143580344dd9e29b608cf67f41b5572b005747 ] || fail "unexpected client digest"
+[ "$(record_value api_sha256)" = c908dbaf6d6c1f317066aff71dd0d9dd6160d74e2e343a068be3396c5277efb7 ] || fail "unexpected API digest"
 lock_sha256=$(sha256sum "$WEBROOT/platform/composer.lock" | awk '{print $1}')
 [ "$(record_value upstream_composer_lock_sha256)" = cf38243e034da38b939ef548d8acd0531f26a8b5676d747b29d028000992440c ] || fail "unexpected upstream Composer lock digest"
 [ "$lock_sha256" = "$(record_value composer_lock_sha256)" ] || fail "installed lock differs from source record"
@@ -205,31 +207,22 @@ Subject: $mail_subject
 Local application submission acceptance transaction.
 EOF
 
-# Exercise the packaged Ushahidi updater against a real older release in the
-# disposable acceptance container. The fixture is independently bound to the
-# official v6.0.16 tag, release archive, and upstream Composer lock. Only the
-# paths that the updater promises to preserve remain from the installed v6.0.17
-# state; the managed Laravel generation and repository stay separately owned.
+# Exercise the updater with a synthetic older source record and a modified
+# reconstructed tree. The old combined archive is no longer available, so this
+# checks preservation and provenance without claiming an old-release boot.
 ushahidi_fixture=$(mktemp -d /var/lib/turnkey-ushahidi/ushahidi-fixture.XXXXXX)
 cleanup_ushahidi_fixture() {
     find "$ushahidi_fixture" -depth -delete
 }
 trap cleanup_ushahidi_fixture EXIT HUP INT TERM
-fixture_archive="$ushahidi_fixture/ushahidi-platform-release-v6.0.16.tar.gz"
-fixture_url=https://github.com/ushahidi/platform-release/releases/download/v6.0.16/ushahidi-platform-release-v6.0.16.tar.gz
-curl -LfsS "$fixture_url" -o "$fixture_archive"
-printf '%s  %s\n' e3abced965cd8dbbea6f619eacc0a9d4363855c952f545bed47b8d53f3e05f2a "$fixture_archive" | sha256sum -c -
-[ "$(git ls-remote https://github.com/ushahidi/platform-release.git refs/tags/v6.0.16 | awk 'NR == 1 {print $1}')" = c4bece4dc57d50409628be21079fe4018945cb1b ] \
-    || fail "official v6.0.16 tag commit mismatch"
-fixture_root=ushahidi-platform-release-v6.0.16
-tar -tzf "$fixture_archive" | grep -x "$fixture_root/html/platform/composer.lock" >/dev/null \
-    || fail "v6.0.16 fixture lacks Composer lock"
-[ "$(tar -xOzf "$fixture_archive" "$fixture_root/html/platform/composer.lock" | sha256sum | awk '{print $1}')" = cf38243e034da38b939ef548d8acd0531f26a8b5676d747b29d028000992440c ] \
-    || fail "v6.0.16 upstream Composer lock mismatch"
-tar -xzf "$fixture_archive" -C "$ushahidi_fixture"
-fixture_webroot="$ushahidi_fixture/$fixture_root/html"
+curl -LfsS https://github.com/ushahidi/platform-client-mzima/releases/download/v2025.07.0/platform-client-mzima-v2025.07.0-bin.tar.gz -o "$ushahidi_fixture/client.tar.gz"
+curl -LfsS https://github.com/ushahidi/platform/releases/download/v2025.04.0/ushahidi-platform-bundle-v2025.04.0.tar.gz -o "$ushahidi_fixture/api.tar.gz"
+/usr/local/sbin/turnkey-ushahidi-assemble "$ushahidi_fixture/client.tar.gz" "$ushahidi_fixture/api.tar.gz" "$ushahidi_fixture/release"
+fixture_webroot="$ushahidi_fixture/release/html"
 
 env_sha256_before=$(sha256sum "$WEBROOT/platform/.env" | awk '{print $1}')
+client_config_sha256_before=$(sha256sum "$WEBROOT/config.json" | awk '{print $1}')
+client_env_sha256_before=$(sha256sum "$WEBROOT/env.json" | awk '{print $1}')
 laravel_record_sha256_before=$(sha256sum "$LARAVEL_RECORD" | awk '{print $1}')
 laravel_refs_sha256_before=$(git --git-dir="$LARAVEL_REPO" show-ref | sha256sum | awk '{print $1}')
 git --git-dir="$LARAVEL_REPO" fsck --full --no-dangling >/dev/null || fail "packaged Laravel repository is incomplete before Ushahidi update"
@@ -239,6 +232,8 @@ printf 'survey=%s post=%s\n' "$survey_id" "$post_id" > "$upload_sentinel"
 upload_sha256_before=$(sha256sum "$upload_sentinel" | awk '{print $1}')
 
 rsync -a --delete \
+    --exclude /config.json \
+    --exclude /env.json \
     --exclude platform/.env \
     --exclude platform/storage/ \
     --exclude platform/composer.lock \
@@ -247,6 +242,8 @@ rsync -a --delete \
     --exclude platform/vendor/composer/installed.php \
     "$fixture_webroot/" "$WEBROOT/"
 if rsync -ani --delete \
+    --exclude /config.json \
+    --exclude /env.json \
     --exclude platform/.env \
     --exclude platform/storage/ \
     --exclude platform/composer.lock \
@@ -254,7 +251,7 @@ if rsync -ani --delete \
     --exclude platform/vendor/composer/installed.json \
     --exclude platform/vendor/composer/installed.php \
     "$fixture_webroot/" "$WEBROOT/" | grep -q .; then
-    fail "disposable runtime does not exactly match v6.0.16 outside preserved paths"
+    fail "disposable runtime does not match the synthetic fixture outside preserved paths"
 fi
 cat > "$SOURCE_RECORD" <<EOF
 version=v6.0.16
@@ -273,7 +270,7 @@ update_check=$(turnkey-ushahidi-update --check)
 printf '%s\n' "$update_check" | grep -qx 'installed=v6.0.16' || fail "updater fixture installed version mismatch"
 printf '%s\n' "$update_check" | grep -qx 'candidate=v6.0.17' || fail "updater candidate version mismatch"
 printf '%s\n' "$update_check" | grep -qx 'candidate_commit=8b50289a360cd6a17d64f663dd7ec68369863f2f' || fail "updater tag commit mismatch"
-printf '%s\n' "$update_check" | grep -qx 'candidate_archive_sha256=9dd9fdfdb563400d0bdc2ba991a2552661541c304c4cadfd79c29539315a8e4e' || fail "updater archive digest mismatch"
+printf '%s\n' "$update_check" | grep -qx 'candidate_package_kind=component-assembly-v1' || fail "updater component source mismatch"
 printf '%s\n' "$update_check" | grep -qx 'candidate_composer_lock_sha256=cf38243e034da38b939ef548d8acd0531f26a8b5676d747b29d028000992440c' || fail "updater Composer lock mismatch"
 printf '%s\n' "$update_check" | grep -qx 'channel=TurnKey-vetted official Ushahidi v6 stable releases' || fail "updater trust channel mismatch"
 printf '%s\n' "$update_check" | grep -qx 'status=update-available' || fail "updater fixture did not report update"
@@ -281,18 +278,22 @@ printf '%s\n' "$update_check" | grep -qx 'status=update-available' || fail "upda
 update_apply=$(turnkey-ushahidi-update --apply --dry-run)
 printf '%s\n' "$update_apply" | grep -qx 'candidate=v6.0.17' || fail "apply plan candidate mismatch"
 printf '%s\n' "$update_apply" | grep -qx 'apply=dry-run verified exact candidate' || fail "apply plan was not verified"
-turnkey-ushahidi-update --apply | grep -qx 'apply=complete' || fail "real v6.0.16 to v6.0.17 update did not complete"
-[ "$(record_value version)" = v6.0.17 ] || fail "real update did not record v6.0.17"
-[ "$(record_value tag_commit)" = 8b50289a360cd6a17d64f663dd7ec68369863f2f ] || fail "real update recorded the wrong tag commit"
-[ "$(record_value archive_sha256)" = 9dd9fdfdb563400d0bdc2ba991a2552661541c304c4cadfd79c29539315a8e4e ] || fail "real update recorded the wrong archive digest"
-[ "$(record_value upstream_composer_lock_sha256)" = cf38243e034da38b939ef548d8acd0531f26a8b5676d747b29d028000992440c ] || fail "real update recorded the wrong upstream lock"
-[ "$(record_value composer_lock_sha256)" = "$lock_sha256" ] || fail "real update replaced the managed Composer lock"
-[ "$(sha256sum "$WEBROOT/platform/.env" | awk '{print $1}')" = "$env_sha256_before" ] || fail "real update replaced application secrets"
-[ "$(sha256sum "$upload_sentinel" | awk '{print $1}')" = "$upload_sha256_before" ] || fail "real update replaced uploaded data"
-[ "$(sha256sum "$LARAVEL_RECORD" | awk '{print $1}')" = "$laravel_record_sha256_before" ] || fail "real update replaced the managed Laravel generation"
-[ "$(git --git-dir="$LARAVEL_REPO" show-ref | sha256sum | awk '{print $1}')" = "$laravel_refs_sha256_before" ] || fail "real update changed the packaged Laravel repository refs"
-git --git-dir="$LARAVEL_REPO" fsck --full --no-dangling >/dev/null || fail "real update damaged the packaged Laravel repository"
-[ "$(turnkey-artisan --version)" = 'Laravel Framework 8.83.29' ] || fail "real update replaced the managed Laravel runtime"
+turnkey-ushahidi-update --apply | grep -qx 'apply=complete' || fail "synthetic v6.0.16 to v6.0.17 update did not complete"
+[ "$(record_value version)" = v6.0.17 ] || fail "synthetic-record update did not record v6.0.17"
+[ "$(record_value tag_commit)" = 8b50289a360cd6a17d64f663dd7ec68369863f2f ] || fail "synthetic-record update recorded the wrong tag commit"
+[ "$(record_value package_kind)" = component-assembly-v1 ] || fail "synthetic-record update recorded the wrong source packaging"
+[ "$(record_value client_sha256)" = 97517475105f5749cb21fb9ca6143580344dd9e29b608cf67f41b5572b005747 ] || fail "synthetic-record update recorded the wrong client digest"
+[ "$(record_value api_sha256)" = c908dbaf6d6c1f317066aff71dd0d9dd6160d74e2e343a068be3396c5277efb7 ] || fail "synthetic-record update recorded the wrong API digest"
+[ "$(sha256sum "$WEBROOT/config.json" | awk '{print $1}')" = "$client_config_sha256_before" ] || fail "synthetic-record update replaced client configuration"
+[ "$(sha256sum "$WEBROOT/env.json" | awk '{print $1}')" = "$client_env_sha256_before" ] || fail "synthetic-record update replaced client environment"
+[ "$(record_value upstream_composer_lock_sha256)" = cf38243e034da38b939ef548d8acd0531f26a8b5676d747b29d028000992440c ] || fail "synthetic-record update recorded the wrong upstream lock"
+[ "$(record_value composer_lock_sha256)" = "$lock_sha256" ] || fail "synthetic-record update replaced the managed Composer lock"
+[ "$(sha256sum "$WEBROOT/platform/.env" | awk '{print $1}')" = "$env_sha256_before" ] || fail "synthetic-record update replaced application secrets"
+[ "$(sha256sum "$upload_sentinel" | awk '{print $1}')" = "$upload_sha256_before" ] || fail "synthetic-record update replaced uploaded data"
+[ "$(sha256sum "$LARAVEL_RECORD" | awk '{print $1}')" = "$laravel_record_sha256_before" ] || fail "synthetic-record update replaced the managed Laravel generation"
+[ "$(git --git-dir="$LARAVEL_REPO" show-ref | sha256sum | awk '{print $1}')" = "$laravel_refs_sha256_before" ] || fail "synthetic-record update changed the packaged Laravel repository refs"
+git --git-dir="$LARAVEL_REPO" fsck --full --no-dangling >/dev/null || fail "synthetic-record update damaged the packaged Laravel repository"
+[ "$(turnkey-artisan --version)" = 'Laravel Framework 8.83.29' ] || fail "synthetic-record update replaced the managed Laravel runtime"
 
 post_update_token_response=$(curl -ksS -X POST "$BASE_URL/oauth/token" \
     -H 'Content-Type: application/x-www-form-urlencoded' \
@@ -303,14 +304,14 @@ post_update_token_response=$(curl -ksS -X POST "$BASE_URL/oauth/token" \
     --data-urlencode "password=$ADMIN_PASSWORD" \
     --data-urlencode 'scope=forms posts' \
     --write-out $'\n%{http_code}')
-[ "${post_update_token_response##*$'\n'}" = 200 ] || fail "administrator login failed after real update"
+[ "${post_update_token_response##*$'\n'}" = 200 ] || fail "administrator login failed after synthetic-record update"
 post_update_token=$(printf '%s' "${post_update_token_response%$'\n'*}" | jq -er '.access_token') || fail "post-update login returned no access token"
 post_update_survey=$(curl -kfsS "$BASE_URL/api/v5/surveys/$survey_id" -H "Authorization: Bearer $post_update_token")
-[ "$(printf '%s' "$post_update_survey" | jq -r '.result.name')" = "Wave 2 Acceptance Survey" ] || fail "real update did not preserve the created survey"
+[ "$(printf '%s' "$post_update_survey" | jq -r '.result.name')" = "Wave 2 Acceptance Survey" ] || fail "synthetic-record update did not preserve the created survey"
 post_update_post=$(curl -kfsS "$BASE_URL/api/v5/posts/$post_id" -H "Authorization: Bearer $post_update_token")
-[ "$(printf '%s' "$post_update_post" | jq -r '.result.form_id')" = "$survey_id" ] || fail "real update did not preserve the post-to-survey relationship"
-[ "$(printf '%s' "$post_update_post" | jq -r '.result.content')" = "TurnKey v19 round trip" ] || fail "real update did not preserve post data"
-[ "$(mysql ushahidi -NBe "SELECT COUNT(*) FROM posts WHERE id=$post_id AND form_id=$survey_id")" = 1 ] || fail "real update did not preserve database data"
+[ "$(printf '%s' "$post_update_post" | jq -r '.result.form_id')" = "$survey_id" ] || fail "synthetic-record update did not preserve the post-to-survey relationship"
+[ "$(printf '%s' "$post_update_post" | jq -r '.result.content')" = "TurnKey v19 round trip" ] || fail "synthetic-record update did not preserve post data"
+[ "$(mysql ushahidi -NBe "SELECT COUNT(*) FROM posts WHERE id=$post_id AND form_id=$survey_id")" = 1 ] || fail "synthetic-record update did not preserve database data"
 cleanup_ushahidi_fixture
 trap - EXIT HUP INT TERM
 
@@ -384,15 +385,15 @@ trap - EXIT HUP INT TERM
 
 if [ -n "${TKL_TEST_RESULT:-}" ]; then
     cat > "$TKL_TEST_RESULT" <<EOF
-package_source=official Ushahidi platform-release v6.0.17 tag 8b50289a360cd6a17d64f663dd7ec68369863f2f
+package_source=component-assembly-v1: official Ushahidi client v2025.07.0 and API v2025.04.0, assembled with the v6.0.17 release defaults; release tag 8b50289a360cd6a17d64f663dd7ec68369863f2f
 installed_version=Ushahidi v6.0.17, Laravel 8.83.29 ($laravel_commit from official Git), PHP 7.4 ($php_package_version from deb.sury.org)
 runtime_checks=administrator OAuth login, survey and post create-read, MariaDB, Redis queue, cron scheduler, Apache client, and accepted localhost-only mail submission passed
-updater_command=turnkey-ushahidi-update --check/--apply --dry-run; real v6.0.16 to v6.0.17 apply; turnkey-ushahidi-laravel-update --check/--apply --dry-run/--rollback
-updater_result=verified real Ushahidi v6.0.16 to v6.0.17 transition with database, upload, secret, and managed Laravel preservation; verified Laravel stable-tag update, rollback, and fail-closed fixture
+updater_command=turnkey-ushahidi-update --check/--apply --dry-run and apply with a synthetic v6.0.16 source record; turnkey-ushahidi-laravel-update --check/--apply --dry-run/--rollback
+updater_result=synthetic legacy source-record compatibility and apply preserved database, client configuration, uploads, secrets, and managed Laravel; verified Laravel stable-tag update, rollback, and fail-closed fixture
 updater_channel=official Ushahidi v6 stable releases plus official Laravel 8.x stable Git tags (best-effort, no guaranteed coverage)
-integrity_evidence=Ushahidi archive SHA256 9dd9fdfdb563400d0bdc2ba991a2552661541c304c4cadfd79c29539315a8e4e; upstream Composer lock SHA256 cf38243e034da38b939ef548d8acd0531f26a8b5676d747b29d028000992440c; Laravel commit $laravel_commit tree $laravel_tree; installed Composer lock SHA256 $lock_sha256
+integrity_evidence=component assembly client SHA256 97517475105f5749cb21fb9ca6143580344dd9e29b608cf67f41b5572b005747 and API SHA256 c908dbaf6d6c1f317066aff71dd0d9dd6160d74e2e343a068be3396c5277efb7; upstream Composer lock SHA256 cf38243e034da38b939ef548d8acd0531f26a8b5676d747b29d028000992440c; Laravel commit $laravel_commit tree $laravel_tree; installed Composer lock SHA256 $lock_sha256
 EOF
 fi
 
-echo "PASS: Ushahidi login, survey/post round trip, database, queue, scheduler, and both update channels"
+echo "PASS: Ushahidi login, survey/post round trip, database, queue, scheduler, synthetic legacy-record update, and Laravel update fixtures"
 echo "ushahidi=v6.0.17 tag_commit=8b50289a360cd6a17d64f663dd7ec68369863f2f laravel=v8.83.29 laravel_commit=$laravel_commit"

@@ -12,8 +12,8 @@ and on top of that:
 
 - Ushahidi configurations:
    
-   - Ushahidi Platform v6 is installed from the pinned official release
-     archive in ``/var/www/ushahidi``.
+   - Ushahidi Platform v6 is assembled from pinned official client and API
+     archives and installed in ``/var/www/ushahidi``.
    - PHP 7.4 is installed from the deb.sury.org Trixie repository because the
      current Ushahidi backend requires PHP 7.4 and excludes PHP 8. Debian is
      preferred, but cannot satisfy that contract; Sury is a third-party,
@@ -22,9 +22,10 @@ and on top of that:
      to stable v8.83.29. The complete Laravel 8.x repository is retained at
      ``/usr/local/share/turnkey-ushahidi/laravel-framework.git`` for update,
      recovery, and provenance auditing.
-   - ``turnkey-ushahidi-update`` checks or applies official v6 stable patch
-     releases whose complete artifact tuple has been vetted in a TurnKey
-     package update, without replacing the database, uploads, or local secrets.
+   - ``turnkey-ushahidi-update`` checks or applies the release tuple vetted in
+     the installed TurnKey manifest. It verifies both component archives and
+     the upstream Composer lock while preserving the database, uploads, and
+     local secrets. A TurnKey update supplies each newly vetted tuple.
    - ``turnkey-ushahidi-laravel-update`` independently checks or applies stable
      Laravel 8.x tags from the official Git history. It never pulls into live
      files: a verified generation is staged and activated atomically, with
@@ -42,6 +43,21 @@ Credentials *(passwords set at first boot)*
 -  Webmin, SSH, MySQL: username **root**
 -  Adminer: username **adminer**
 -  Ushahidi: username is email set on first boot
+
+Map tiles
+---------
+
+New deployments use the OpenStreetMap Standard basemap for interactive maps.
+Follow the `OpenStreetMap tile usage policy`_, including visible attribution,
+normal browser caching and a valid Referer header. The service is best-effort;
+select a provider suited to your traffic and availability needs.
+
+To use another tile service, set ``tile_url`` and ``tile_attribution`` in
+``/var/www/ushahidi/env.json`` to your provider's URL template and attribution.
+To use a Mapbox basemap, add your public token to ``mapbox_api_key`` in
+``/var/www/ushahidi/env.json`` and ``/var/www/ushahidi/config.json``, then
+select a Mapbox basemap in Ushahidi's map settings. Application updates
+preserve these configuration files.
 
 Application security updates
 ----------------------------
@@ -77,3 +93,5 @@ withdraw the affected update path.
 .. _Ushahidi: https://ushahidi.com/
 .. _TurnKey Core: https://www.turnkeylinux.org/core
 .. _Adminer: https://www.adminer.org/
+
+.. _OpenStreetMap tile usage policy: https://operations.osmfoundation.org/policies/tiles/

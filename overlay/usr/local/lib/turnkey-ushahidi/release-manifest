@@ -1,0 +1,8 @@
+# TurnKey-vetted Ushahidi release and immutable upstream component identities.
+RELEASE_VERSION=v6.0.17
+RELEASE_COMMIT=8b50289a360cd6a17d64f663dd7ec68369863f2f
+CLIENT_URL=https://github.com/ushahidi/platform-client-mzima/releases/download/v2025.07.0/platform-client-mzima-v2025.07.0-bin.tar.gz
+CLIENT_SHA256=97517475105f5749cb21fb9ca6143580344dd9e29b608cf67f41b5572b005747
+API_URL=https://github.com/ushahidi/platform/releases/download/v2025.04.0/ushahidi-platform-bundle-v2025.04.0.tar.gz
+API_SHA256=c908dbaf6d6c1f317066aff71dd0d9dd6160d74e2e343a068be3396c5277efb7
+UPSTREAM_LOCK_SHA256=cf38243e034da38b939ef548d8acd0531f26a8b5676d747b29d028000992440c

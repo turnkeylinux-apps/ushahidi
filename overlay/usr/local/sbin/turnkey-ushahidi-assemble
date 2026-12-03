@@ -1,0 +1,19 @@
+#!/bin/bash
+# Assemble the vetted v6.0.17 release from its pinned upstream components.
+# Fixed scaffold files match upstream release tree 271833fac93000094cec9c01d0f1abe8db7dc707
+# and the signed TurnKey 19.0.5 image. No installed instance data is used.
+set -euo pipefail
+. /usr/local/lib/turnkey-ushahidi/release-manifest
+[ "$#" -eq 3 ] || { echo 'usage: turnkey-ushahidi-assemble FRONTEND BACKEND OUTPUT' >&2; exit 2; }
+frontend=$1 backend=$2 output=$3
+printf '%s  %s\n' "$CLIENT_SHA256" "$frontend" | sha256sum -c - >/dev/null
+printf '%s  %s\n' "$API_SHA256" "$backend" | sha256sum -c - >/dev/null
+[ ! -e "$output" ] || { echo 'assembly output already exists' >&2; exit 1; }
+mkdir -p "$output/html/platform"
+tar -xzf "$frontend" -C "$output/html"
+tar -xzf "$backend" -C "$output/html/platform" --strip-components=1
+for file in .htaccess config.json env.json platform/.htaccess platform/httpdocs/.htaccess platform/storage/app/public/.htaccess; do
+    install -D -m 0644 "/usr/local/lib/turnkey-ushahidi/release-files/$file" "$output/html/$file"
+done
+"/usr/local/lib/turnkey-ushahidi/configure-map-tiles" "$output/html"
+printf '%s  %s\n' "$UPSTREAM_LOCK_SHA256" "$output/html/platform/composer.lock" | sha256sum -c - >/dev/null
